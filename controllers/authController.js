@@ -1,7 +1,7 @@
 const User = require("../models/User");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-
+const { OAuth2Client } = require("google-auth-library");
 const register = async (req, res) => {
     try {
         const { name, email, password } = req.body;
@@ -61,7 +61,81 @@ const register = async (req, res) => {
     }
 };
 
+const googleClient = new OAuth2Client(
+    process.env.GOOGLE_CLIENT_ID
+);
+const googleLogin = async (req, res) => {
+    try {
+        const { idToken } = req.body;
 
+        if (!idToken) {
+            return res.status(400).json({
+                message: "Google ID token required",
+            });
+        }
+
+        const ticket = await googleClient.verifyIdToken({
+            idToken,
+            audience: process.env.GOOGLE_CLIENT_ID,
+        });
+
+        const payload = ticket.getPayload();
+
+        if (!payload.email_verified) {
+            return res.status(401).json({
+                message: "Google email is not verified",
+            });
+        }
+
+        const { sub, name, email, picture } = payload;
+
+        let user = await User.findOne({
+            googleId: sub,
+        });
+
+        if (!user) {
+            user = await User.findOne({
+                email: email.toLowerCase(),
+            });
+
+            if (user) {
+                // Link an existing account only after
+                // Google's email verification.
+                if (user.googleId && user.googleId !== sub) {
+                    return res.status(409).json({
+                        message: "Google account already linked",
+                    });
+                }
+
+                user.googleId = sub;
+                await user.save();
+            } else {
+                user = await User.create({
+                    name,
+                    email: email.toLowerCase(),
+                    googleId: sub,
+                });
+            }
+        }
+
+        return res.status(200).json({
+            message: "Google login successful",
+            user: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                picture,
+            },
+        });
+
+    } catch (error) {
+        console.error("Google authentication error:", error.message);
+
+        return res.status(401).json({
+            message: "Google authentication failed",
+        });
+    }
+};
 const cookieOptions = {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
@@ -149,4 +223,5 @@ module.exports = {
     login,
     getMe,
     logout,
+    googleLogin
 };
